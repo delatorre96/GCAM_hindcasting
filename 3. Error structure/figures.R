@@ -356,9 +356,12 @@ ggsave("Figures/relation_MAE_change.png", relation_MAE_change,
 
 
 all_errors_by_sector <- read.csv("Data/errors_by_sector.csv")
-#mapping_IAMC
 
-
+# mapping_IAMC <- read.csv('../IAMC/gcam_outputs_by_tech_to_iamc_mapping.csv') %>%
+#   select(sector, subsector, output, technology, iamc_variable)
+#
+# all_errors_by_sector <- all_errors_by_sector %>%
+#   left_join(mapping_IAMC, by = c('sector'))
 
 #----- calcular porcentaje del MAE total -----
 
@@ -648,8 +651,95 @@ ggsave(
   dpi = 300
 )
 
+######################## map_dominant_sector_weighted_abs_pct_ch_mean ########################
 
 
+max_weighted_abs_pct_ch_mean_by_region <- all_errors_by_regionsector %>%
+  ungroup() %>%
+  group_by(region) %>%
+  slice_max(order_by = weighted_abs_pct_ch_mean, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  select(region, sector, weighted_abs_pct_ch_mean)
+
+
+
+#----- preparar datos cartográficos -----
+
+map_sector_data <- max_weighted_abs_pct_ch_mean_by_region %>%
+  filter(!region %in% aggregate_regions) %>%
+  mutate(
+    map_name = if_else(
+      region %in% names(name_crosswalk),
+      unname(name_crosswalk[region]),
+      region
+    )
+  )
+
+#----- expandir regiones que abarcan varios países -----
+
+map_sector_data_expanded <- map_sector_data %>%
+  filter(!region %in% multi_region_crosswalk$region) %>%
+  bind_rows(
+    map_sector_data %>%
+      inner_join(
+        multi_region_crosswalk,
+        by = "region",
+        suffix = c("", "_crosswalk")
+      ) %>%
+      mutate(map_name = map_name_crosswalk)
+  )
+
+#----- unir geometrías y tecnologías -----
+
+map_sector_sf <- europe %>%
+  left_join(
+    map_sector_data_expanded,
+    by = c("name" = "map_name")
+  )
+
+#----- mapa de tecnología dominante -----
+
+map_dominant_sector_weighted_abs_pct_ch_mean <- ggplot(map_sector_sf) +
+  geom_sf(
+    aes(fill = sector),
+    color = "white",
+    linewidth = 0.2
+  ) +
+  scale_fill_viridis_d(
+    option = "turbo",
+    na.value = "grey90",
+    name = "Sector"
+  ) +
+  coord_sf(
+    xlim = c(-25, 45),
+    ylim = c(30, 72),
+    expand = FALSE
+  ) +
+  labs(
+    title = "Sector with the highest Weighted Percentage Change by region",
+    subtitle = "GCAM-Europe hindcasting",
+    caption = "Each region is assigned the sector with the highest Weighted Mean Percentage Change."
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank(),
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    plot.title = element_text(face = "bold"),
+    legend.text = element_text(size = 8)
+  )
+
+print(map_dominant_sector_weighted_abs_pct_ch_mean)
+
+
+ggsave(
+  "Figures/map_dominant_sector_weighted_abs_pct_ch_mean.png",
+  map_dominant_sector_weighted_abs_pct_ch_mean,
+  width = 12,
+  height = 8,
+  dpi = 300
+)
 
 
 

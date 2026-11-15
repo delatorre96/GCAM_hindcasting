@@ -107,34 +107,84 @@ error_by_run <- all_errors_output_by_tech %>%
 # MAE per run
 # =============================================================================
 
-plot(
-  sort(error_by_run$MAE),
-  type = "l",
-  lwd = 2,
-  col = "steelblue",
-  main = "MAE per Monte Carlo run",
-  xlab = "Monte Carlo runs (sorted by MAE)",
-  ylab = "MAE",
-  cex.main = 1.1
+library(ggplot2)
+
+#----- MAE per Monte Carlo run -----
+
+mae_sorted <- data.frame(
+  run = seq_along(sort(error_by_run$MAE)),
+  MAE = sort(error_by_run$MAE)
 )
 
-# Reference MAE
-abline(
-  h = MAE_ref,
-  col = "red",
-  lwd = 2,
-  lty = 2
-)
+mae_error_graphic <- ggplot(mae_sorted, aes(x = run, y = MAE)) +
 
-# Legend with exact reference value
-legend(
-  "topleft",
-  legend = sprintf("Reference MAE = %.4f", MAE_ref),
-  col = "red",
-  lty = 2,
-  lwd = 2,
-  bty = "n"
-)
+  # MAE distribution
+  geom_line(
+    color = "#2878A5",
+    linewidth = 1.1,
+    lineend = "round"
+  ) +
+
+  # Reference MAE
+  geom_hline(
+    yintercept = MAE_ref,
+    color = "#D1495B",
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+
+  # Reference label
+  annotate(
+    "label",
+    x = Inf,
+    y = MAE_ref,
+    label = sprintf(" Reference MAE = %.4f ", MAE_ref),
+    hjust = 1.05,
+    vjust = -0.6,
+    color = "#D1495B",
+    fill = "white",
+    label.size = 0,
+    fontface = "bold",
+    size = 3.5
+  ) +
+
+  labs(
+    title = "MAE across Monte Carlo simulations",
+    subtitle = "Runs sorted by increasing MAE",
+    x = "Monte Carlo runs",
+    y = "Mean Absolute Error (MAE)"
+  ) +
+
+  scale_y_continuous(
+    expand = expansion(mult = c(0.03, 0.10))
+  ) +
+
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 15,
+      color = "#263238"
+    ),
+    plot.subtitle = element_text(
+      size = 10.5,
+      color = "grey40"
+    ),
+    axis.title = element_text(
+      face = "bold",
+      color = "#37474F"
+    ),
+    axis.text = element_text(
+      color = "#546E7A"
+    ),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(
+      color = "#E5E9EC",
+      linewidth = 0.4
+    ),
+    plot.margin = margin(15, 20, 15, 15)
+  )
 
 # =============================================================================
 # MAE per Monte Carlo run

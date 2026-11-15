@@ -958,9 +958,9 @@ p_density_FRA <- plot_density(
 #----- Final comparison -----
 
 final_plot <- (
-  p_scatter_GER | p_density_GER
-) / (
   p_scatter_FRA | p_density_FRA
+) / (
+  p_scatter_GER | p_density_GER
 ) +
 
   plot_annotation(
