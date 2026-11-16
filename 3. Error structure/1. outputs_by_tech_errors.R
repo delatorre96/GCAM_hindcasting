@@ -58,51 +58,45 @@ regions_eur <- c(
 all_errors <- read.csv('../2. Extraction/Data/all_errors_output_by_tech_norm.csv')  %>%
   select(where(~ !all(is.na(.)))) %>% filter (region %in% regions_eur)
 
-
 calculate_error_by_dim <- function(df, dim){
 
-  df_sum <- df %>%
+  df %>%
     mutate(
-      rel_error = if_else(rel_error > 0, 1, -1),
+      sign_error = if_else(rel_error > 0, 1, -1),
       increase_error = (value_chY - value_ref) / value_ref
     ) %>%
-    group_by(across(all_of(dim)))  %>%
-    mutate(
-      total_value_ref = sum(value_ref, na.rm = TRUE),
-      share_value_ref = value_ref / total_value_ref
-    ) %>%
+    group_by(across(all_of(dim))) %>%
     summarise(
+      n_obs = n(),
       total_abs_error = sum(abs_error, na.rm = TRUE),
       abs_pct_ch_mean = mean(abs_pct_ch, na.rm = TRUE),
       net_pct_ch_mean = mean(net_pct_ch, na.rm = TRUE),
-      MAE = mean(abs_error, na.rm = TRUE),
+      MAE  = mean(abs_error, na.rm = TRUE),
       RMSE = sqrt(mean(error^2, na.rm = TRUE)),
 
       positive_error_share = if_else(
-        sum(abs_error, na.rm = TRUE) > 0,
-        sum(abs_error[rel_error > 0], na.rm = TRUE) /
-          sum(abs_error, na.rm = TRUE) * 100,
+        total_abs_error > 0,
+        sum(abs_error[sign_error > 0], na.rm = TRUE) / total_abs_error * 100,
         NA_real_
       ),
-
       negative_error_share = if_else(
-        sum(abs_error, na.rm = TRUE) > 0,
-        sum(abs_error[rel_error < 0], na.rm = TRUE) /
-          sum(abs_error, na.rm = TRUE) * 100,
+        total_abs_error > 0,
+        sum(abs_error[sign_error < 0], na.rm = TRUE) / total_abs_error * 100,
         NA_real_
       ),
+      pct_positive = mean(sign_error == 1, na.rm = TRUE) * 100,
 
-      pct_positive = mean(rel_error == 1, na.rm = TRUE) * 100,
-      weighted_abs_pct_ch_mean = mean(abs_pct_ch * share_value_ref, na.rm = TRUE),
-
+      # media ponderada real por value_ref (pesos solo sobre filas válidas)
+      weighted_abs_pct_ch_mean = {
+        ok <- is.finite(abs_pct_ch) & is.finite(value_ref)
+        if (any(ok) && sum(value_ref[ok]) > 0)
+          sum(abs_pct_ch[ok] * value_ref[ok]) / sum(value_ref[ok])
+        else NA_real_
+      },
       .groups = "drop"
     ) %>%
     arrange(desc(MAE))
-
-  return(df_sum)
 }
-
-
 
 all_errors_by_region <- calculate_error_by_dim (all_errors, dim = 'region')
 all_errors_by_region %>%
