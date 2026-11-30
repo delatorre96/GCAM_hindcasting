@@ -38,8 +38,6 @@ The logarithm is used, rather than the difference `value_ref − value_chY` from
 
 When one of the two quantities is zero (a technology that appears or disappears), the logarithm is undefined. These cases are treated separately as the "extensive margin" (sections 5 and 6).
 
-Watch the sign: in `all_errors_output_by_tech.csv` the error is `value_ref − value_chY`, i.e. the opposite.
-
 ## 3. The technology–market graph
 
 The graph reproduces how GCAM solves the equilibrium: technologies are not connected directly to each other, but through **markets**. It is a bipartite graph with two types of node and three types of edge.
