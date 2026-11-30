@@ -1,8 +1,6 @@
 # GCAM-Europe hindcasting
 
-Hindcast evaluation of **GCAM-Europe** over 2015–2021, part of a PhD project at BC3 on uncertainty analysis of Integrated Assessment Models with machine learning.
-
-The question is simple: if GCAM-Europe had been calibrated in 2015, how well would it have predicted 2021? To answer it, the model is re-based to 2015, run forward to 2021 and compared with the standard 2021-calibrated model, which reproduces the observed 2021 data. The difference between the two is the **hindcast error**. This repository builds that error, characterises it and traces where it originates in the structure of the model, as the basis for the sensitivity analysis and calibration work.
+The question is : if GCAM-Europe had been calibrated in 2015, how well would it have predicted 2021? To answer it, the model is re-based to 2015, run forward to 2021 and compared with the standard 2021-calibrated model, which reproduces the observed 2021 data. The difference between the two is the **hindcast error**. This repository builds that error, characterises it and traces where it originates in the structure of the model, as the basis for the sensitivity analysis and calibration work.
 
 | | |
 | --- | --- |
@@ -16,6 +14,19 @@ The question is simple: if GCAM-Europe had been calibrated in 2015, how well wou
 
 - **`main`** – the stable, documented part of the work: re-basing, extraction, error characterisation and error propagation. Tagged as `hindcasting_gcam-europe-v8.7.1`.
 - **`develop`** – work in progress: sensitivity analysis, machine-learning emulators and calibration (see [Work in progress](#work-in-progress-develop-branch)).
+
+## Related repositories
+
+- **[Sensitivity-Analysis-for-GCAM-Experiments](https://github.com/delatorre96/Sensitivity-Analysis-for-GCAM-Experiments-)**
+  — the experiment engine used for the sensitivity analysis and calibration phases.
+  It perturbs logit exponents, price elasticities and satiation levels directly in
+  GCAM-Europe's input XMLs, runs GCAM (in parallel workers, locally or on the DIPC
+  HPC cluster), extracts *outputs by tech* and stores every run in a traceable way:
+  a SQLite catalogue (`gcam_sensitivity.sqlite`: experiments, runs, datasets) and
+  Parquet files for inputs and outputs, versioned with DVC.
+  This repository (*Hindcasting*) defines **what** to perturb and **how to evaluate**
+  the runs against the 2021 hindcast error; the sensitivity repository **runs** the
+  experiments.
 
 ## Repository structure
 
@@ -126,13 +137,33 @@ Paths to the GCAM databases (`C:/GCAM/...`) and to the conversion table are hard
 
 The `develop` branch contains the next phases of the project. They are under active development and their results are not final.
 
-**Statistical characterisation of the error.** ANOVA and factorial models of the (log) absolute error on region, sector, subsector, technology and output; within-group distribution tests (Kolmogorov–Smirnov); comparisons between groups; and regression trees.
+**Sensitivity analysis.** Monte Carlo experiments that perturb GCAM-Europe parameters
+(logit exponents, satiation levels, price and income elasticities). The runs are
+generated with the
+[Sensitivity-Analysis-for-GCAM-Experiments](https://github.com/delatorre96/Sensitivity-Analysis-for-GCAM-Experiments-)
+framework, run at scale on the DIPC HPC cluster, with metadata in SQLite and outputs
+in Parquet. The two repositories split the work as follows:
 
-**Sensitivity analysis.** Monte Carlo experiments that perturb GCAM-Europe parameters (logit exponents, satiation levels, price and income elasticities) and are run at scale on the DIPC HPC cluster, with metadata in SQLite and outputs in Parquet.
-- Selection and grouping of the parameters to perturb, based on where the hindcast error originates (`create_dfParams/`, following the prioritisation note above).
-- Linking each run's sampled parameters to its error (`mc_link_sensitivity.R`), both at the level of the whole model and at the level of the nest that each parameter controls (does a logit actually move its own nest?).
-- Error and MAE per run, and global sensitivity of outputs and error to each parameter.
-- How many sampled logit values lead to a near-zero local error in their own sector, and the **density of the parameter values associated with near-zero error**. This density indicates which regions of the parameter space are compatible with the observations.
+- *Hindcasting → sensitivity framework.* The parameter table `df_allParams.csv`,
+  one row per perturbable parameter, is built and prioritised here
+  (`4_SensitivityAnalysis/create_dfParams/`): parameters are selected and grouped
+  based on where the hindcast error originates (see the prioritisation note above).
+  The framework reads this table to decide which XML values to perturb and within
+  which ranges.
+- *Sensitivity framework.* Each run perturbs the selected parameters, writes the
+  modified XMLs, runs GCAM, extracts *outputs by tech* and records inputs and outputs
+  under an experiment and run id. It can also re-run fixed configurations, e.g. those
+  proposed by a surrogate model, to check them in GCAM.
+- *Sensitivity framework → Hindcasting.* The runs are read back here for analysis:
+  - linking each run's sampled parameters to its error (`mc_link_sensitivity.R`),
+    both at the level of the whole model and at the level of the nest that each
+    parameter controls (does a logit actually move its own nest?);
+  - error and MAE per run, and global sensitivity of outputs and error to each
+    parameter;
+  - how many sampled logit values lead to a near-zero local error in their own
+    sector, and the **density of the parameter values associated with near-zero
+    error**, which indicates which regions of the parameter space are compatible
+    with the observations.
 
 **Calibration.** Bayesian calibration of the parameters based on the **joint density of the error**, so that the result is a distribution of parameter configurations compatible with the 2021 data rather than a single optimum, with validation on data not used to calibrate.
 
