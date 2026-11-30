@@ -1,78 +1,91 @@
-# Grafo de GCAM-Europe para estudiar la propagación del error de hindcast
+# GCAM-Europe Graph for Studying Hindcast Error Propagation
 
-Año evaluado: **2021**. `value_ref` = escenario `Reference` (año base 2021); `value_chY` = `BaseYear2015_policy_test_noEEAtradetax` (año base 2015).
-Fuente: `2. Extraction/BaseYear2015_outputsByTech.dat` (queries *outputs by tech* e *inputs by tech*) + `market-name` / `market` de los XML que carga `exe/configuration_eur_ref.xml` (GCAM-Europe v8.7.2, commit 0d962e4).
+Evaluation year: **2021**. `value_ref` = `Reference` scenario (base year 2021); `value_chY` = `BaseYear2015_policy_test_noEEAtradetax` (base year 2015).
 
-## Estructura del grafo
+Source: `2. Extraction/BaseYear2015_outputsByTech.dat` (*outputs by tech* and *inputs by tech* queries) + `market-name` / `market` from the XML files loaded by `exe/configuration_eur_ref.xml` (GCAM-Europe v8.7.2, commit 0d962e4).
 
-GCAM es un grafo **bipartito tecnología ↔ mercado**: las tecnologías venden a un mercado y compran a otros. Así se modeliza tal cual, porque el equilibrio se resuelve en los mercados.
+## Graph Structure
 
-```
-tecnología (proveedora) --supplies--> MKT|región_mercado|bien --consumes--> tecnología (consumidora)
-                                                          \--unrecorded_final_demand--> SINK|región|bien
+GCAM is a **bipartite technology ↔ market graph**: technologies sell to markets and purchase inputs from other markets. This structure is represented explicitly, as equilibrium is solved at the market level.
+
+```text
+technology (supplier) --supplies--> MKT|market_region|good --consumes--> technology (consumer)
+                                                               \--unrecorded_final_demand--> SINK|region|good
 ```
 
 ### `gcam_graph_nodes.csv`
 
-| columna | significado |
+| column | meaning |
 |---|---|
-| `node_id` | Tecnologías: `region|sector|subsector|technology|output` (**las mismas 5 claves que *outputs by tech***). Mercados: `MKT|región_mercado|bien`. Sumideros: `SINK|región|bien`. |
-| `node_type` | `technology`, `market`, `exogenous_or_resource` (recursos, agua, tierra: no aparecen en *outputs by tech*), `final_demand_residual` |
-| `output_kind` | `primary` (output = sector), `secondary` (coproducto), `market`, `sink`, `none` (consume pero sin output en 2021) |
-| `in_europe` | región europea, incluidas las regiones de red y `European_Single_Market` |
-| `value_ref`, `value_chY` | output de la tecnología en 2021 en cada escenario |
-| `sells_to_market` | mercado al que vende la tecnología |
-| `supply_*`, `demand_*` | mercados: oferta total y demanda registrada |
+| `node_id` | Technologies: `region|sector|subsector|technology|output` (**the same 5 keys as in *outputs by tech***). Markets: `MKT|market_region|good`. Sinks: `SINK|region|good`. |
+| `node_type` | `technology`, `market`, `exogenous_or_resource` (resources, water, land: not included in *outputs by tech*), `final_demand_residual` |
+| `output_kind` | `primary` (output = sector), `secondary` (co-product), `market`, `sink`, `none` (consumes inputs but has no output in 2021) |
+| `in_europe` | European region, including network regions and `European_Single_Market` |
+| `value_ref`, `value_chY` | Technology output in 2021 under each scenario |
+| `sells_to_market` | Market to which the technology sells its output |
+| `supply_*`, `demand_*` | Markets: total supply and recorded demand |
 
 ### `gcam_graph_edges.csv`
 
-| columna | significado |
+| column | meaning |
 |---|---|
-| `from`, `to` | `node_id` de origen y destino |
-| `edge_type` | `supplies` (tec → mercado), `consumes` (mercado → tec), `unrecorded_final_demand` (mercado → sumidero) |
-| `good`, `Units` | bien intercambiado |
-| `flow_ref`, `flow_chY` | flujo 2021 en cada escenario (las aristas también tienen error) |
-| `market_source` | cómo se resolvió la región de mercado: `xml_technology`, `xml_sector`, `xml_region`, `xml_supply_market`, `same_region_sector`, `default_own_region` |
-| `cross_region` | la arista cruza regiones (comercio, mercados comunes, red) |
+| `from`, `to` | Source and destination `node_id` |
+| `edge_type` | `supplies` (technology → market), `consumes` (market → technology), `unrecorded_final_demand` (market → sink) |
+| `good`, `Units` | Exchanged good |
+| `flow_ref`, `flow_chY` | Flow in 2021 under each scenario (edges also carry errors) |
+| `market_source` | How the market region was resolved: `xml_technology`, `xml_sector`, `xml_region`, `xml_supply_market`, `same_region_sector`, `default_own_region` |
+| `cross_region` | Whether the edge crosses regional boundaries (trade, common markets, network) |
 
-### Otros ficheros
+### Other Files
 
-- `gcam_graph_sector_edges.csv`: grafo colapsado `región|sector → región|sector`. Cuando un mercado tiene varios proveedores, el flujo se reparte según su cuota de oferta.
-- `gcam_graph_feedback_loops.csv`: componentes fuertemente conexas (bucles de retroalimentación). Hay 18. La mayor tiene **7.450 nodos**: el núcleo energía–agricultura (biocombustibles, fertilizante/amoniaco, electricidad, gas, refino, agua de riego).
-- `error_propagation.R`: análisis completo (ver abajo).
-- `_build/`: scripts para regenerar todo si cambias las queries o la versión del modelo.
+- `gcam_graph_sector_edges.csv`: Collapsed graph `region|sector → region|sector`. When a market has multiple suppliers, the flow is allocated according to each supplier's share of total supply.
+- `gcam_graph_feedback_loops.csv`: Strongly connected components (feedback loops). There are 18. The largest contains **7,450 nodes**: the energy–agriculture core (biofuels, fertiliser/ammonia, electricity, gas, refining, irrigation water).
+- `error_propagation.R`: Complete analysis (see below).
+- `_build/`: Scripts to regenerate everything if the queries or model version change.
 
-## Validación
+## Validation
 
-- Las 15.769 filas de `all_errors_output_by_tech.csv` se emparejan con un nodo. El log-ratio `ln(value_chY/value_ref)` coincide con el de tu base (diferencia < 1e-12), porque el factor de normalización se cancela.
-- El 90 % de los mercados intermedios cuadra oferta y demanda con menos del 1 % de diferencia. El resto, sobre todo los mercados de alimentos, no cuadra porque la demanda final de alimentos (`FoodDemand_*`) no es una tecnología y no aparece en *inputs by tech*. Esa diferencia se modeliza explícitamente como `unrecorded_final_demand`.
-- La descomposición del error es una **identidad exacta** (residuo < 1e-14) y el sistema de propagación reproduce los errores observados (residuo máximo 2.5e-6).
+- All 15,769 rows in `all_errors_output_by_tech.csv` are matched to a graph node. The log-ratio `ln(value_chY/value_ref)` matches the one in your dataset (difference < 1e-12), because the normalisation factor cancels out.
+- 90% of intermediate markets balance supply and demand with a discrepancy of less than 1%. The remaining markets, mostly food markets, do not balance because final food demand (`FoodDemand_*`) is not a technology and is therefore not included in *inputs by tech*. This discrepancy is explicitly modelled as `unrecorded_final_demand`.
+- The error decomposition is an **exact identity** (residual < 1e-14), and the propagation system reproduces the observed errors (maximum residual: 2.5e-6).
 
-## Método (`error_propagation.R`)
+## Method (`error_propagation.R`)
 
-Error: `e = ln(value_chY / value_ref)`. Ojo: tu base usa `error = value_ref − value_chY`, es decir, el signo contrario.
+Error: `e = ln(value_chY / value_ref)`. Note: your dataset defines `error = value_ref − value_chY`, i.e. with the opposite sign.
 
-1. **Descomposición local / heredado** de cada tecnología *t* que vende en el mercado *M*:
+1. **Local / inherited error decomposition** for each technology *t* supplying market *M*:
    `e_t = e_market + e_region_share + e_subsector_share + e_tech_share`.
-   `e_market` es el error heredado de la demanda del mercado. El resto es el error "local" de reparto (logit), que incluye la cuota regional en los mercados comunes.
-2. **Atribución del error de demanda** de cada mercado a sus consumidores, de forma exacta con LMDI: `d ln S_M = Σ_c (F̂_c − F_c) / L(Ŝ_M, S_M)`.
-3. **Sistema de propagación tipo Leontief**: `e = origin + B e`, luego `e = (I − B)⁻¹ origin`.
-   `origin` es el error que **nace** en cada nodo, con cuatro componentes: reparto local, cambio de coeficiente de insumo, demanda final no registrada, y flujos nuevos o desaparecidos. `(I − B)⁻¹` describe **cómo se propaga**, incluidos los bucles.
-   `error_origins(node_id)` devuelve qué nodos originan el error de un nodo dado.
 
-## Limitaciones
+   `e_market` is the error inherited from market demand. The remaining terms represent the "local" allocation error (logit), including the regional share in common markets.
 
-1. **Centrales eléctricas de los países europeos.** En GCAM-Europe están dentro de un `nesting-subsector`, y el xPath de tu query (`*[@type='sector']/*[@type='subsector']/*[@type='technology']`) no baja a ese nivel. Por eso no aparecen ni en el grafo ni en `all_errors_output_by_tech.csv`: la electricidad europea solo se ve desde la red regional (`Iberian_Peninsula|base load generation|Spain base load generation…`). Para incluirlas habría que añadir una query con un nivel de subsector más (algo como `*[@type='sector']/*[@type='subsector']/*[@type='subsector']/*[@type='technology']/…`; conviene comprobar el xPath en ModelInterface) y regenerar.
-2. Las tecnologías con output nulo en 2021 en ambos escenarios no aparecen. Es normal, porque no transmiten error.
-3. Solo hay cantidades, no precios. La propagación capturada es la de la **cantidad** (tirón de la demanda). Los efectos vía precios quedan dentro del término "local" (reparto logit) y no se pueden separar sin una query de precios.
-4. La estructura del grafo es la de la ejecución de referencia. 616 tecnologías tienen output en un solo escenario; aparecen con NA en el otro.
+2. **Attribution of market demand error** to its consumers, using an exact LMDI decomposition:
 
-## Regenerar (`_build/`)
+   `d ln S_M = Σ_c (F̂_c − F_c) / L(Ŝ_M, S_M)`
 
-```
-python extract_dat.py "<proyecto>.dat" pkl
+3. **Leontief-type propagation system**:
+
+   `e = origin + B e`, therefore `e = (I − B)⁻¹ origin`.
+
+   `origin` is the error that **originates** at each node, with four components: local allocation, changes in input coefficients, unrecorded final demand, and new or discontinued flows. `(I − B)⁻¹` describes **how the error propagates**, including feedback loops.
+
+   `error_origins(node_id)` returns the nodes that originate the error observed at a given node.
+
+## Limitations
+
+1. **Power plants in European countries.** In GCAM-Europe, these are nested within a `nesting-subsector`, and the XPath used in your query (`*[@type='sector']/*[@type='subsector']/*[@type='technology']`) does not descend to that level. As a result, they are not included in either the graph or `all_errors_output_by_tech.csv`: European electricity generation is only visible through the regional network (`Iberian_Peninsula|base load generation|Spain base load generation…`). To include them, an additional query level would need to be added for the subsector (something like `*[@type='sector']/*[@type='subsector']/*[@type='subsector']/*[@type='technology']/…`; the XPath should be checked in ModelInterface) and the graph regenerated.
+
+2. Technologies with zero output in 2021 under both scenarios are not included. This is expected, as they do not transmit any error.
+
+3. **Only quantities, not prices, are available.** The captured propagation therefore reflects quantity-driven effects (demand pull). Price-mediated effects are embedded in the "local" term (logit allocation) and cannot be isolated without a price query.
+
+4. The graph structure corresponds to the reference run. 616 technologies have output in only one scenario and therefore have NA values in the other.
+
+## Regeneration (`_build/`)
+
+```bash
+python extract_dat.py "<project>.dat" pkl
 python extract_markets.py "<gcam-europe>/exe/configuration_eur_ref.xml" build
-python build_graph.py pkl build salida
+python build_graph.py pkl build output
 ```
 
-Requiere Python 3 con pandas y networkx. Los nombres de los escenarios están definidos al principio de `build_graph.py`.
+Requires Python 3 with pandas and networkx. Scenario names are defined at the beginning of `build_graph.py`.
