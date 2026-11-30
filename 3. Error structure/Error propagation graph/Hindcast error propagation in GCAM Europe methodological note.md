@@ -21,11 +21,11 @@ Each step is an algebraic identity that can be checked numerically; section 8 re
 
 For any quantity X (output of a technology, flow along an edge, supply of a market) the error is:
 
-```latex
+
 $$
 e(X) = \ln\frac{X^{chY}}{X^{ref}} = \Delta \ln X
 $$
-```
+
 
 An e > 0 means that the 2015-base run overestimates relative to the reference. To read it as a percentage: 100 × (exp(e) − 1). For small errors, e ≈ relative error (e = 0.10 is equivalent to +10.5 %).
 
@@ -61,11 +61,11 @@ Quantities flow from left to right, but error is inherited from right to left: e
 
 **Unrecorded final demand.** *Inputs by tech* only records consumption by technologies. Final food demand (`FoodDemand_*`), policy markets and other demands are not technologies, so some markets do not balance. The difference between supply and recorded demand is added as an edge to a sink. Thus, in every market:
 
-```latex
+
 $$
 S_M = \sum_{t \in \text{prov}(M)} Q_t = \sum_{c \in \text{cons}(M)} F_c
 $$
-```
+
 
 where the sum over consumers includes the sink. This equality is what makes steps 2 and 3 exact.
 
@@ -79,11 +79,11 @@ A technology's error is split exactly into the error in its market's total deman
 
 **Motivation.** In GCAM a technology does not decide how much it produces: the market it sells to sets a total demand, and the nested logit function allocates it among regions (in common markets), subsectors and technologies. The output of a technology t selling in market M is, by construction, the product of total supply and nested shares:
 
-```latex
+
 $$
 Q_t = S_M \cdot \underbrace{\frac{R_{r}}{S_M}}_{s_{reg}} \cdot \underbrace{\frac{U_{u}}{R_{r}}}_{s_{sub}} \cdot \underbrace{\frac{Q_t}{U_{u}}}_{s_{tec}}
 $$
-```
+
 
 where S\_M is the market's total supply, R\_r the supply of t's region and sector within M, and U\_u that of its subsector. It is an identity: the denominators cancel.
 
@@ -122,21 +122,21 @@ The inherited error e\_market from step 1 is split exactly among the market's co
 
 **The logarithmic mean.** For a, b > 0 it is defined as:
 
-```latex
+
 $$
 L(a,b) = \frac{a-b}{\ln a - \ln b}, \qquad L(a,a) = a
 $$
-```
+
 
 It satisfies a − b = L(a, b) · ln(a/b) exactly, and always lies between a and b. It is the tool behind the LMDI method (*Logarithmic Mean Divisia Index*, Ang 2004, 2005), standard in the decomposition of energy indicators.
 
 **Formula.** Since Ŝ\_M − S\_M = Σ\_c (F̂\_c − F\_c), dividing by L(Ŝ\_M, S\_M):
 
-```latex
+
 $$
 \Delta\ln S_M = \sum_{c} \underbrace{\frac{\hat F_c - F_c}{L(\hat S_M, S_M)}}_{contrib_c} = \sum_{c} \underbrace{\frac{L(\hat F_c, F_c)}{L(\hat S_M, S_M)}}_{\alpha_c}\,\Delta\ln F_c
 $$
-```
+
 
 - **contrib\_c** (column `contrib`): contribution of consumer c to the market's error, in log-error units. The contributions sum exactly to e\_market.
 - **α\_c** (column `alpha`): weight of c. It is approximately c's share of market demand, computed with a logarithmic mean between both runs. It is used in step 3.
@@ -172,27 +172,27 @@ Combining steps 1 and 2 across all technologies at once yields a linear system: 
 
 Substituting 3 into 2 and 2 into 1:
 
-```latex
+
 $$
 e_t = \underbrace{e_{local,t} + o_{M(t)}}_{origin_t} + \sum_{k} \alpha_{M(t),k}\, e_k
 $$
-```
+
 
 with the market origin term:
 
-```latex
+
 $$
 o_M = \underbrace{\sum_k \alpha_{M,k}\, c_k}_{o_{coef}} + \underbrace{contrib_{sumidero}}_{o_{final}} + \underbrace{\sum_{k\ \text{no endógenos}} contrib_k}_{o_{other}}
 $$
-```
+
 
 In matrix form, with B\_tk = α\_M(t),k (the weight of consumer k in the market t sells to):
 
-```latex
+
 $$
 \mathbf{e} = \mathbf{origin} + B\,\mathbf{e} \quad\Longrightarrow\quad \mathbf{e} = (I - B)^{-1}\,\mathbf{origin}
 $$
-```
+
 
 **The four origin types.**
 
@@ -241,11 +241,11 @@ The graph has 18 loops; one of them contains 7,450 nodes and is the energy–agr
 
 **Example: amplification in a two-node loop.** Suppose 30 % of electricity demand comes from refining (B\_EL,REF = 0.3) and 20 % of liquids demand comes from power plants (B\_REF,EL = 0.2):
 
-```latex
+
 $$
 B = \begin{pmatrix} 0 & 0.3 \\ 0.2 & 0 \end{pmatrix}, \qquad (I-B)^{-1} = \frac{1}{1 - 0.3 \cdot 0.2}\begin{pmatrix} 1 & 0.3 \\ 0.2 & 1 \end{pmatrix}
 $$
-```
+
 
 The factor 1 / (1 − 0.06) = 1.064 means that an error originating in electricity returns to it amplified by 6.4 % after passing through refining. With larger weights the amplification grows quickly: with 0.6 and 0.5 it would be 1.43.
 
