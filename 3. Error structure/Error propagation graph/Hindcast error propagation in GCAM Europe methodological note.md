@@ -89,11 +89,10 @@ where S\_M is the market's total supply, R\_r the supply of t's region and secto
 
 **Formula.** Applying the log error, the product becomes an exact sum:
 
-```latex
+
 $$
 e_t = \underbrace{\Delta\ln S_M}_{e_{market}} + \underbrace{\Delta\ln s_{reg} + \Delta\ln s_{sub} + \Delta\ln s_{tec}}_{e_{local}}
 $$
-```
 
 - **e\_market (inherited):** how wrong the market's total demand is. It is shared by all suppliers to the market; its origin lies downstream, in the consumers (step 2).
 - **e\_region\_share:** in markets with several supplying regions (the Iberian grid, the common agricultural market), how wrong the region's share is. It is 0 when there is only one region.
