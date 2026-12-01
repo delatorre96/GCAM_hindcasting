@@ -1,8 +1,11 @@
 import pandas as pd, numpy as np, os
 
-# Uso:  python build_graph.py <carpeta_pkl> <carpeta_build> <carpeta_salida>
-#   carpeta_pkl   : pickles creados por extract_dat.py a partir del .dat de rgcam
-#   carpeta_build : markets_dedup.tsv, supply_markets.tsv, cfg_order.tsv (de extract_markets.py)
+# Build the GCAM-Europe technology-market graph for the 2021 hindcast.
+# Usage:  python build_graph.py <pkl_folder> <build_folder> <output_folder>
+#   pkl_folder    : pickles created by extract_dat.py from the rgcam .dat
+#   build_folder  : markets_dedup.tsv, supply_markets.tsv, cfg_order.tsv (from extract_markets.py)
+#   output_folder : where gcam_graph_*.csv are written (normally the parent folder)
+# See README.md in this folder for a step-by-step description.
 import sys
 SP, BUILD, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 os.makedirs(OUT, exist_ok=True)

@@ -1,6 +1,9 @@
-"""Extrae de los XML de GCAM-Europe la región de mercado de cada insumo (<market-name>)
-y de cada sector/recurso (<market>), en el orden de carga de la configuración.
-Uso: python extract_markets.py <gcam-europe/exe/configuration.xml> <carpeta_salida>"""
+"""Extract from the GCAM-Europe input XMLs the market region of every input
+(<market-name>) and of every sector/resource (<market>), following the load order
+of the configuration file.
+
+Usage: python extract_markets.py <gcam-europe/exe/configuration.xml> <output_folder>
+Outputs: cfg_order.tsv, markets_dedup.tsv, supply_markets.tsv. See README.md."""
 import sys, os, re, csv, xml.etree.ElementTree as ET
 cfg, out = sys.argv[1], sys.argv[2]
 os.makedirs(out, exist_ok=True)

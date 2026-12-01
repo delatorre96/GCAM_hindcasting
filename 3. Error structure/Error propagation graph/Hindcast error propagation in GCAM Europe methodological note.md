@@ -1,310 +1,492 @@
 # Hindcast error propagation in GCAM-Europe: methodological note
 
-Oct 27, 2026 · @Nacho
+Dec 1, 2026 · @Nacho
 
-## 1. Objective and overview
+This note explains, step by step and with small numerical examples, the method implemented in `error_propagation.R`. It is meant to be read slowly: every step answers one simple question, and every formula is followed by an example with numbers that can be checked by hand. A glossary of symbols is at the end (section 11).
 
-The method answers one question: in the GCAM-Europe hindcast for 2021, what part of the error in each output **originates** at that node and what part **is inherited** from other nodes through the market structure? It does not look for causes in a statistical sense: it decomposes the observed error **exactly** (with no residual) according to the accounting identities that GCAM satisfies by construction.
+**Contents**
 
-Two runs of the same model are compared for the year 2021: `Reference` (base year 2021, which reproduces the calibrated data, value `ref`) and `BaseYear2015_policy_test_noEEAtradetax` (base year 2015, which projects 2021, value `chY`). Quantities come from the *outputs by tech* and *inputs by tech* queries.
+1. [The question](#1-the-question)
+2. [The data and the error metric](#2-the-data-and-the-error-metric)
+3. [How GCAM is represented: technologies and markets](#3-how-gcam-is-represented-technologies-and-markets)
+4. [Step 1 – Is the error of a technology its own or its market's?](#4-step-1--is-the-error-of-a-technology-its-own-or-its-markets)
+5. [Step 2 – Which consumer causes the error of a market?](#5-step-2--which-consumer-causes-the-error-of-a-market)
+6. [Step 3 – Following the error through the whole model](#6-step-3--following-the-error-through-the-whole-model)
+7. [Step 4 – Feedback loops](#7-step-4--feedback-loops)
+8. [Reading the results](#8-reading-the-results)
+9. [Numerical validation](#9-numerical-validation)
+10. [Limitations](#10-limitations)
+11. [Glossary of symbols](#11-glossary-of-symbols)
+12. [References](#12-references)
 
-The script `error_propagation.R` chains four steps:
+---
 
-1. **Exact decomposition of each technology's error** (supply side): separates the error inherited from the demand of the market it sells to from the local allocation error (logit shares).
-2. **Attribution of each market's demand error** to its consumers, using the LMDI method.
-3. **Leontief-type propagation system**: combines the two previous steps into a linear system that separates where the error originates (origin) from how it is transmitted through the graph, loops included.
-4. **Feedback loops**: identifies the strongly connected components, where error circulates and is amplified.
+## 1. The question
 
-Each step is an algebraic identity that can be checked numerically; section 8 reports the residuals obtained.
+The 2021 hindcast gives an error for every technology output of GCAM-Europe. A large error in, say, gas production does not mean that the representation of gas production is wrong. In GCAM, **a technology does not decide how much it produces: it produces what it is asked for**. A gas producer supplies as much gas as power plants, industry and buildings demand, and the logit choice decides how that demand is shared among competing producers. If buildings demand too much heat, the error appears in gas production even if gas production itself is perfectly represented.
 
-## 2. Error convention: the log ratio
+So, for every output, we want to separate:
 
-For any quantity X (output of a technology, flow along an edge, supply of a market) the error is:
+- the part of the error that **originates** at that node (it would be there even if everything else were right), and
+- the part that it **inherits** from other nodes through the market structure.
 
+And, for the inherited part, we want to know **where it was born**.
 
-$$
-e(X) = \ln\frac{X^{chY}}{X^{ref}} = \Delta \ln X
-$$
+The method does this with accounting identities that GCAM satisfies by construction. It does not estimate anything statistically: every decomposition adds up exactly to the observed error, with no residual. It also does not say *which parameter* causes the error; it says *where in the structure of the model* the error appears (see section 10).
 
+The method has four steps, each answering one question:
 
-An e > 0 means that the 2015-base run overestimates relative to the reference. To read it as a percentage: 100 × (exp(e) − 1). For small errors, e ≈ relative error (e = 0.10 is equivalent to +10.5 %).
-
-The logarithm is used, rather than the difference `value_ref − value_chY` from the error database, for four reasons:
-
-- **It turns products into sums.** GCAM computes quantities as products (demand × share × share …; output × coefficient). With logarithms, the error of a product is the exact sum of the errors of its factors. This property underpins steps 1 and 3.
-- **It does not depend on units or scale.** It allows EJ, Mt and km³ to be compared, and the normalization factor of your error database cancels out: the graph's log ratio matches that of `all_errors_output_by_tech.csv` to within less than 10⁻¹².
-- **It is symmetric.** Doubling (+0.69) and halving (−0.69) weigh the same, which is not the case with relative error.
-- **It is additive along a chain.** A node's error can be split among the links that make it up with no cross terms.
-
-When one of the two quantities is zero (a technology that appears or disappears), the logarithm is undefined. These cases are treated separately as the "extensive margin" (sections 5 and 6).
-
-## 3. The technology–market graph
-
-The graph reproduces how GCAM solves the equilibrium: technologies are not connected directly to each other, but through **markets**. It is a bipartite graph with two types of node and three types of edge.
-
-| Element | Identifier | Associated quantity |
+| Step | Question | Information needed |
 | --- | --- | --- |
-| Technology node | `region\|sector\|subsector\|technology\|output` (the 5 keys of *outputs by tech*) | Output Q\_t |
-| Market node | `MKT\|market_region\|good` | Supply S\_M = sum of the outputs sold in it |
-| Sink node | `SINK\|region\|good` | Unrecorded final demand |
-| `supplies` edge | technology → market | Output sold |
-| `consumes` edge | market → technology | Input purchased F (from *inputs by tech*) |
+| 1 | Is the error of this technology its own (allocation) or its market's (demand)? | Outputs of all suppliers of each market |
+| 2 | If it is the market's, which consumer causes it? | Inputs bought by each consumer of each market |
+| 3 | Following the chain through the whole model, where was each error born, and of what type? | Steps 1 and 2 for all markets at once |
+| 4 | Where can the error go round in circles and be amplified? | The structure of the graph |
+
+## 2. The data and the error metric
+
+### 2.1 The two runs
+
+Two runs of GCAM-Europe are compared in **2021**:
+
+- `Reference`: base year 2021. It reproduces the calibrated 2021 data and plays the role of the observation. Its values are called **ref**.
+- `BaseYear2015_policy_test_noEEAtradetax`: base year 2015, projecting 2021. Its values are called **chY**.
+
+Quantities come from two queries: *outputs by tech* (how much each technology produces) and *inputs by tech* (how much of each input each technology buys).
+
+### 2.2 The error: a log ratio
+
+For any quantity X (the output of a technology, a flow between a market and a consumer, the total supply of a market):
+
+$$
+e(X) = \ln\frac{X^{chY}}{X^{ref}}
+$$
+
+- e > 0: the 2015-base run **overestimates**; e < 0: it underestimates.
+- To read it as a percentage: 100 × (exp(e) − 1). For small values, e is close to the relative error. For example e = 0.10 means +10.5 %, and e = −0.10 means −9.5 %.
+
+**Careful with the sign.** In the error table built in `2. Extraction` (`all_errors_output_by_tech*.csv`) the error is `value_ref − value_chY`, i.e. the opposite sign.
+
+### 2.3 Why a logarithm
+
+The key reason is that **the logarithm turns products into sums**. GCAM computes most quantities as products: a technology's output is the demand of its market times a chain of shares; a technology's input is its output times an input coefficient. With logs, the error of a product is exactly the sum of the errors of its factors:
+
+$$
+X = a \cdot b \cdot c \quad\Longrightarrow\quad e(X) = e(a) + e(b) + e(c)
+$$
+
+*Example.* A technology's output is 100 × 0.5 = 50 in ref and 110 × 0.6 = 66 in chY.
+e(output) = ln(66/50) = 0.278; e(demand) = ln(110/100) = 0.095; e(share) = ln(0.6/0.5) = 0.182; and 0.095 + 0.182 = 0.278. The error splits into the two factors with nothing left over. With plain differences or percentages this does not happen: +10 % and +20 % give +32 %, not +30 %.
+
+Other useful properties:
+
+- **No units.** EJ, Mt and km³ can be compared. The unit-conversion scalar used in the error table cancels out in the ratio.
+- **Symmetric.** Doubling (+0.69) and halving (−0.69) weigh the same.
+
+When a quantity is zero in one of the runs (a technology that appears or disappears), the log is undefined. These cases are called the **extensive margin** and are handled separately (sections 6.5 and 10).
+
+## 3. How GCAM is represented: technologies and markets
+
+### 3.1 A graph with two kinds of node
+
+In GCAM technologies are never connected directly. They are connected through **markets**: a technology sells its output to a market, and other technologies buy their inputs from that market. GCAM solves the equilibrium market by market. The method represents the model in the same way, as a graph with two kinds of node:
+
+```text
+                supplies                consumes
+ technology  ───────────►  MARKET  ───────────►  technology
+ (supplier)                 │                     (consumer)
+                            │ unrecorded_final_demand
+                            └───────────────────►  SINK
+```
+
+| Element | Identifier | Quantity attached |
+| --- | --- | --- |
+| Technology node | `region|sector|subsector|technology|output` (the 5 keys of outputs by tech) | Its output Q |
+| Market node | `MKT|market_region|good` | Total supply S = sum of the outputs sold there |
+| Sink node | `SINK|region|good` | Demand not recorded as a technology input |
+| `supplies` edge | technology → market | The output sold |
+| `consumes` edge | market → technology | The input bought, F (from inputs by tech) |
 | `unrecorded_final_demand` edge | market → sink | Supply − recorded demand |
 
-&#91;embedded content: technology–market chain · where the error originates and where it travels\]
+The graph is built by the Python scripts in `_build/` (see `_build/README.md`). Two details matter for the method:
 
-Quantities flow from left to right, but error is inherited from right to left: each market passes on to its suppliers the demand error of its consumers. This is the same chain as in the example in section 6.
-
-**Market region.** An input is not always purchased in the consumer's region. GCAM-Europe has nested markets: countries buy `regional electricity` from their grid (for example `Iberian_Peninsula`), `traded …` goods are bought in `European_Single_Market`, and European crops are sold to a common market based in `Austria`. The region is taken from the XML files loaded by `configuration_eur_ref.xml`: the `<market-name>` of each input (demand side) and the `<market>` of each agricultural sector or resource (supply side). When the XML does not specify it, the consumer's region is used.
-
-**Unrecorded final demand.** *Inputs by tech* only records consumption by technologies. Final food demand (`FoodDemand_*`), policy markets and other demands are not technologies, so some markets do not balance. The difference between supply and recorded demand is added as an edge to a sink. Thus, in every market:
-
+- **Market region.** An input is not always bought in the consumer's region. Spain buys `regional electricity` in the `Iberian_Peninsula` grid; `traded …` goods are bought in `European_Single_Market`; European crops are sold to a common market based in `Austria`. This is read from the `<market-name>` and `<market>` elements of the GCAM-Europe input XMLs.
+- **Sink.** *inputs by tech* only records consumption by technologies. Final food demand, policy markets and other demands that are not technologies are missing, so some markets would not balance. The difference between supply and recorded demand is added as an edge to a sink. After that, in **every** market and in both runs:
 
 $$
-S_M = \sum_{t \in \text{prov}(M)} Q_t = \sum_{c \in \text{cons}(M)} F_c
+S_M \;=\; \sum_{\text{suppliers } t} Q_t \;=\; \sum_{\text{consumers } c\ (\text{sink included})} F_c
 $$
 
+This equality is what makes steps 2 and 3 exact.
 
-where the sum over consumers includes the sink. This equality is what makes steps 2 and 3 exact.
+### 3.2 Which way does the error travel?
 
-**Graph validation.** Before adding the sinks, 90 % of intermediate markets already balanced with less than a 1 % difference, which confirms that market resolution is correct. All 15,769 rows of your error database are matched to a technology node.
+Quantities flow from suppliers to consumers (left to right in the diagram). **Error travels the other way**: a market passes the demand error of its consumers on to its suppliers. If buildings buy too much electricity, the electricity market is too large, and every power plant selling there inherits that error.
 
-**Primary technology.** A technology has a primary output when the output matches its sector. Co-products (for example, electricity from industrial cogeneration) enter the supply of the market they sell to, but their quantity is set by the technology's primary output, not by that market's demand. That is why the unknowns in step 3 are only the primary technologies.
+### 3.3 Primary and secondary outputs
 
-## 4. Step 1: exact decomposition of each technology's error
+A technology's output is **primary** when the output is the technology's own sector (gas production produces gas). Some technologies also produce co-products (**secondary** outputs, e.g. electricity from industrial cogeneration). Co-products are sold in their market and count in its supply, but their quantity is set by the technology's primary output, not by the demand of that market. That is why, in step 3, only primary outputs are unknowns of the system.
 
-A technology's error is split exactly into the error in its market's total demand (inherited) and the error in the share that technology takes of the market (local).
+## 4. Step 1 – Is the error of a technology its own or its market's?
 
-**Motivation.** In GCAM a technology does not decide how much it produces: the market it sells to sets a total demand, and the nested logit function allocates it among regions (in common markets), subsectors and technologies. The output of a technology t selling in market M is, by construction, the product of total supply and nested shares:
+### 4.1 Intuition
 
+A technology selling in market M produces a share of what M demands. Its error can come from two places:
 
-$$
-Q_t = S_M \cdot \underbrace{\frac{R_{r}}{S_M}}_{s_{reg}} \cdot \underbrace{\frac{U_{u}}{R_{r}}}_{s_{sub}} \cdot \underbrace{\frac{Q_t}{U_{u}}}_{s_{tec}}
-$$
+- **the market asked for the wrong total** (too much or too little electricity was demanded in total): this is not the technology's fault, it is **inherited**;
+- **the market gave the technology the wrong share** (gas got too much of the electricity market): this is decided locally by the logit, it is **local**.
 
+### 4.2 Formula
 
-where S\_M is the market's total supply, R\_r the supply of t's region and sector within M, and U\_u that of its subsector. It is an identity: the denominators cancel.
-
-**Formula.** Applying the log error, the product becomes an exact sum:
-
-
-$$
-e_t = \underbrace{\Delta\ln S_M}_{e_{market}} + \underbrace{\Delta\ln s_{reg} + \Delta\ln s_{sub} + \Delta\ln s_{tec}}_{e_{local}}
-$$
-
-- **e\_market (inherited):** how wrong the market's total demand is. It is shared by all suppliers to the market; its origin lies downstream, in the consumers (step 2).
-- **e\_region\_share:** in markets with several supplying regions (the Iberian grid, the common agricultural market), how wrong the region's share is. It is 0 when there is only one region.
-- **e\_subsector\_share and e\_tech\_share:** error in the logit shares within the sector. This captures share-weights, logit exponents and relative input prices.
-
-In the script they are computed by grouping the `supplies` edges by market (`S`), by market + region + sector (`R`) and by market + region + sector + subsector (`U`). The column `check = e_total − e_market − e_local` must be 0; the maximum residual obtained is 1.8 × 10⁻¹⁵.
-
-**Example.** An electricity market with a single supplying region. The technology is gas CC within the gas subsector.
-
-| Quantity | ref | chY | Error (ln chY/ref) |
-| --- | --- | --- | --- |
-| Market supply S\_M | 100 | 110 | e\_market = ln(1.10) = 0.0953 |
-| Gas subsector U | 60 | 70 | e\_sub = ln((70/110)/(60/100)) = 0.0588 |
-| Gas CC technology Q\_t | 45 | 56 | e\_tec = ln((56/70)/(45/60)) = 0.0645 |
-| Total |  |  | e\_t = ln(56/45) = 0.2187 |
-
-The sum 0.0953 + 0.0588 + 0.0645 = 0.2187 balances exactly. Gas CC overestimates by 24 %. 44 % of that error (0.0953 / 0.2187) is inherited from electricity demand; 56 % originates in the logit allocation: the gas subsector gains share against other subsectors and, within it, CC gains share against other technologies.
-
-**Reading "100 % inherited".** If a technology is the only supplier to its market, all its shares equal 1 in both runs and e\_local = 0 by definition. Many transformation and distribution sectors are in this situation: their error is entirely that of their demand.
-
-## 5. Step 2: attribution of each market's demand error to its consumers
-
-The inherited error e\_market from step 1 is split exactly among the market's consumers, so it is known which consumer generates it.
-
-**Motivation.** A market's total demand is the sum of what each consumer buys: S\_M = Σ\_c F\_c (including the final demand sink). If supply is overestimated, it is because some consumer is buying too much. The problem is to split the log error of a **sum** (not a product) among its terms without leaving a residual.
-
-**The logarithmic mean.** For a, b > 0 it is defined as:
-
+The output of technology t is, by construction, the market total times a chain of nested shares:
 
 $$
-L(a,b) = \frac{a-b}{\ln a - \ln b}, \qquad L(a,a) = a
+Q_t \;=\; S_M \cdot \underbrace{\frac{R}{S_M}}_{\text{region share}} \cdot \underbrace{\frac{U}{R}}_{\text{subsector share}} \cdot \underbrace{\frac{Q_t}{U}}_{\text{technology share}}
 $$
 
+- S_M: total supply of market M (all suppliers);
+- R: supply of t's region and sector within M. It differs from S_M only in markets supplied by several regions, such as the regional electricity grids or the common agricultural market;
+- U: supply of t's subsector.
 
-It satisfies a − b = L(a, b) · ln(a/b) exactly, and always lies between a and b. It is the tool behind the LMDI method (*Logarithmic Mean Divisia Index*, Ang 2004, 2005), standard in the decomposition of energy indicators.
-
-**Formula.** Since Ŝ\_M − S\_M = Σ\_c (F̂\_c − F\_c), dividing by L(Ŝ\_M, S\_M):
-
-
-$$
-\Delta\ln S_M = \sum_{c} \underbrace{\frac{\hat F_c - F_c}{L(\hat S_M, S_M)}}_{contrib_c} = \sum_{c} \underbrace{\frac{L(\hat F_c, F_c)}{L(\hat S_M, S_M)}}_{\alpha_c}\,\Delta\ln F_c
-$$
-
-
-- **contrib\_c** (column `contrib`): contribution of consumer c to the market's error, in log-error units. The contributions sum exactly to e\_market.
-- **α\_c** (column `alpha`): weight of c. It is approximately c's share of market demand, computed with a logarithmic mean between both runs. It is used in step 3.
-- **contrib\_share**: contrib\_c / Σ contrib. It can exceed 100 % or be negative when some consumers offset others.
-
-The first form (difference in levels over L) also works when a flow is zero in one run or when the sink is negative; the second only works when both flows are positive.
-
-**Example.** A gas market with two consumers.
-
-| Consumer | F ref | F chY | Δln F | contrib | Contributes |
-| --- | --- | --- | --- | --- | --- |
-| Industry | 40 | 50 | +0.2231 | 10 / 102.48 = +0.0976 | 200 % |
-| Buildings | 60 | 55 | −0.0870 | −5 / 102.48 = −0.0488 | −100 % |
-| Market S\_M | 100 | 105 | +0.0488 | +0.0488 | 100 % |
-
-With L(105, 100) = 102.48, the contributions sum exactly to the market's error (+0.0488). The reading: gas is overestimated by 5 % because industry buys 25 % too much, although buildings offset half of it.
-
-**Why weighting by shares is not enough.** The intuitive alternative, Σ (share\_ref × Δln F), gives 0.4 × 0.2231 + 0.6 × (−0.0870) = 0.0371, not 0.0488: it leaves 24 % unexplained. LMDI leaves no residual and treats both runs symmetrically.
-
-The result is saved to `out_market_demand_attribution.csv`: one row per market and consumer.
-
-## 6. Step 3: Leontief-type propagation system and error origin
-
-Combining steps 1 and 2 across all technologies at once yields a linear system: each technology's error is what originates in it plus a combination of its consumers' errors. Solving it splits each observed error among the nodes where it originated.
-
-**Motivation.** Steps 1 and 2 look at a single link. But the demand error received by a gas plant comes from the electricity grid, which in turn receives it from buildings, which receive it from final demand. All links need to be chained, loops included, without double counting. This is the same problem that Leontief's input-output analysis solves for production: the Leontief inverse sums direct and indirect effects along all chains.
-
-**Derivation.** We start from three relations:
-
-1. Step 1, for a primary technology t selling in M(t): e\_t = e\_local,t + Δln S\_M(t).
-2. Step 2, for that market: Δln S\_M = Σ\_k α\_k Δln F\_k + (sink terms and zero-flow terms).
-3. Each consumer k buys F\_k = a\_k · Q\_k, where a\_k is its input coefficient (the inverse of an efficiency). In logarithms: Δln F\_k = e\_k + c\_k, with c\_k = Δln a\_k.
-
-Substituting 3 into 2 and 2 into 1:
-
+This is an identity: the denominators cancel. Taking the log error, the product becomes an exact sum:
 
 $$
-e_t = \underbrace{e_{local,t} + o_{M(t)}}_{origin_t} + \sum_{k} \alpha_{M(t),k}\, e_k
+e_t \;=\; \underbrace{e_{market}}_{\text{inherited}} \;+\; \underbrace{e_{region\_share} + e_{subsector\_share} + e_{tech\_share}}_{e_{local}}
 $$
 
+| Term | Meaning | What controls it in GCAM |
+| --- | --- | --- |
+| `e_market` = Δln S_M | Error of the market's total demand. The same for every supplier of the market. Its cause lies with the consumers (step 2). | Downstream demand |
+| `e_region_share` | Error in the share of t's region in a multi-region market. 0 if only one region supplies the market. | Regional allocation in common markets |
+| `e_subsector_share` | Error in the share of t's subsector within its sector | Sector logit: share-weights, logit exponent, relative costs |
+| `e_tech_share` | Error in the share of t within its subsector | Subsector logit: share-weights, logit exponent, relative costs |
 
-with the market origin term:
+### 4.3 Worked example
 
+An electricity market supplied by one region. The technology is gas combined cycle (CC), in the gas subsector.
+
+| Quantity | ref | chY | Share ref | Share chY |
+| --- | --- | --- | --- | --- |
+| Market total S_M | 100 | 110 | | |
+| Gas subsector U | 60 | 70 | 60/100 = 0.600 | 70/110 = 0.636 |
+| Gas CC Q_t | 45 | 56 | 45/60 = 0.750 | 56/70 = 0.800 |
+
+Errors:
+
+- e_market = ln(110/100) = **0.0953**
+- e_subsector_share = ln(0.636/0.600) = **0.0588**
+- e_tech_share = ln(0.800/0.750) = **0.0645**
+- e_region_share = 0 (one region)
+- Total: ln(56/45) = **0.2187** = 0.0953 + 0.0588 + 0.0645 ✓
+
+Reading: gas CC is overestimated by 24 %. 44 % of that error (0.0953 / 0.2187) is inherited: too much electricity was demanded in total. 56 % is local: gas gained share against other subsectors, and CC gained share against other gas technologies.
+
+### 4.4 Two special cases
+
+- **Single supplier.** If t is the only supplier of its market, all its shares are 1 in both runs, so e_local = 0 and its error is **100 % inherited**. Many transformation and distribution sectors are like this: their error is simply the error of their demand.
+- **Multi-region market.** In the Iberian grid, Spain and Portugal both supply `MKT|Iberian_Peninsula|...`. If Spain's share of the grid is wrong, that appears in e_region_share.
+
+### 4.5 In the script
+
+`error_propagation.R`, section 3. The `supplies` edges are grouped by market (S), market + region + sector (R) and market + region + sector + subsector (U). The column `check = e_total − e_market − e_local` must be zero; the script stops if it is not. Results: `out_decomposition_by_node.csv`, and a European summary by sector in `out_decomposition_by_sector_EUR.csv`.
+
+### 4.6 What step 1 does not tell
+
+It tells us that part of the error is inherited, but not **who** made the market ask for the wrong total. That is step 2.
+
+## 5. Step 2 – Which consumer causes the error of a market?
+
+### 5.1 Intuition
+
+The total of a market is what its consumers buy. If the electricity market is 10 % too large, someone is buying too much: buildings, industry, transport, the final-demand sink… Step 2 splits the market error e_market among the consumers.
+
+### 5.2 Why this needs care
+
+In step 1 the quantity was a **product** of factors, and the log of a product splits exactly. Here the quantity is a **sum**: S_M = Σ_c F_c. The log of a sum does not split into the logs of its terms.
+
+The intuitive approach, weighting each consumer's error by its share of the market, does not add up. Example: a gas market goes from 100 to 105. Industry buys 40 → 50 (ln = +0.223) and buildings 60 → 55 (ln = −0.087). Weighting by reference shares:
+
+> 0.4 × 0.223 + 0.6 × (−0.087) = 0.037
+
+But the market error is ln(105/100) = 0.049. 24 % of the error is left unexplained.
+
+### 5.3 The solution: the logarithmic mean (LMDI)
+
+In **levels** the split is trivial, because the market is a sum:
 
 $$
-o_M = \underbrace{\sum_k \alpha_{M,k}\, c_k}_{o_{coef}} + \underbrace{contrib_{sumidero}}_{o_{final}} + \underbrace{\sum_{k\ \text{no endógenos}} contrib_k}_{o_{other}}
+\hat S_M - S_M = \sum_c (\hat F_c - F_c) \qquad (\hat{\ } = \text{chY},\ \text{no hat} = \text{ref})
 $$
 
+In the example: 105 − 100 = (50 − 40) + (55 − 60), i.e. 5 = 10 − 5.
 
-In matrix form, with B\_tk = α\_M(t),k (the weight of consumer k in the market t sells to):
-
+To move from levels to logs without losing anything, we use the **logarithmic mean**:
 
 $$
-\mathbf{e} = \mathbf{origin} + B\,\mathbf{e} \quad\Longrightarrow\quad \mathbf{e} = (I - B)^{-1}\,\mathbf{origin}
+L(a, b) = \frac{a - b}{\ln a - \ln b}, \qquad L(a, a) = a
 $$
 
+It always lies between a and b, and it satisfies **exactly** a − b = L(a, b) · ln(a/b). Dividing the equation in levels by L(Ŝ_M, S_M):
 
-**The four origin types.**
+$$
+\ln\frac{\hat S_M}{S_M} \;=\; \sum_c \underbrace{\frac{\hat F_c - F_c}{L(\hat S_M, S_M)}}_{contrib_c}
+$$
+
+Each consumer gets a share of the market error proportional to **how much its purchase changed**, and the contributions add up exactly to the market error. This is the LMDI method (Logarithmic Mean Divisia Index; Ang 2004, 2005), standard in energy decomposition analysis.
+
+The same contribution can be written as a weight times the consumer's own error:
+
+$$
+contrib_c = \alpha_c \cdot \Delta\ln F_c, \qquad \alpha_c = \frac{L(\hat F_c, F_c)}{L(\hat S_M, S_M)}
+$$
+
+α_c is close to consumer c's share of the market, averaged between the two runs. This second form is the one used in step 3. It only works when the flow is positive in both runs; the first form works always.
+
+### 5.4 Worked example
+
+Gas market, 100 → 105. L(105, 100) = 5 / ln(1.05) = **102.48**.
+
+| Consumer | F ref | F chY | Δln F | α | contrib = ΔF / 102.48 | Share of the error |
+| --- | --- | --- | --- | --- | --- | --- |
+| Industry | 40 | 50 | +0.2231 | 0.437 | +10 / 102.48 = **+0.0976** | 200 % |
+| Buildings | 60 | 55 | −0.0870 | 0.561 | −5 / 102.48 = **−0.0488** | −100 % |
+| **Market** | 100 | 105 | +0.0488 | | **+0.0488** = ln(1.05) ✓ | 100 % |
+
+(α: L(50, 40) = 44.81 → 44.81 / 102.48 = 0.437; L(55, 60) = 57.46 → 0.561. Check: 0.437 × 0.2231 = 0.0976.)
+
+Reading: gas demand is 5 % too high because industry buys 25 % too much, while buildings offset half of it. Shares above 100 % or below 0 % are normal when consumers offset each other.
+
+### 5.5 Information needed
+
+Step 2 needs the **demand side** of each market: what each consumer buys (*inputs by tech*), in which market it buys it (the XMLs), and the sink. This is why it cannot be done with *outputs by tech* alone and why the graph must be built first.
+
+### 5.6 In the script
+
+`error_propagation.R`, section 4. For every `consumes` and `unrecorded_final_demand` edge it computes `LS` = L(Ŝ_M, S_M), `contrib`, `alpha` and `dlnF`. Result: `out_market_demand_attribution.csv`, one row per market and consumer, with `contrib_share`.
+
+### 5.7 What step 2 does not tell
+
+It tells us that industry buys too much gas. But **why** does industry buy too much? Perhaps industry itself is asked for too much output (its error is in turn inherited), or perhaps it uses more gas per unit of output. To answer, we must chain steps 1 and 2 across the whole model. That is step 3.
+
+## 6. Step 3 – Following the error through the whole model
+
+### 6.1 Intuition
+
+Think of a chain: final demand for building services → buildings buy electricity → power plants buy gas → gas producers. An error in gas production may come from any link of that chain. Steps 1 and 2 look at one link at a time. Step 3 links them all, loops included, and assigns every observed error to the nodes where it was **born**.
+
+The tool is the same as in input–output economics (Leontief): a linear system where each node's error is what is born there plus what it receives from its consumers.
+
+### 6.2 Three relations
+
+**(i) Step 1, for a primary technology t selling in market M(t):**
+
+$$
+e_t = e_{local,t} + \Delta\ln S_{M(t)}
+$$
+
+**(ii) Step 2, for that market**, using the α form:
+
+$$
+\Delta\ln S_M = \sum_{k} \alpha_{M,k}\,\Delta\ln F_k \;+\; (\text{sink}) \;+\; (\text{other flows})
+$$
+
+**(iii) Each consumer k buys its input in proportion to its own output:** F_k = a_k · Q_k, where a_k is the **input coefficient** (input per unit of output, the inverse of an efficiency). In logs:
+
+$$
+\Delta\ln F_k = e_k + c_k, \qquad c_k = \Delta\ln a_k
+$$
+
+So a consumer can buy too much for two reasons: it produces too much (e_k) or it uses more input per unit (c_k).
+
+### 6.3 Putting them together
+
+Substituting (iii) into (ii), and (ii) into (i):
+
+$$
+e_t \;=\; \underbrace{e_{local,t} + o_{M(t)}}_{origin_t} \;+\; \sum_k \alpha_{M(t),k}\; e_k
+$$
+
+The error of t is what is **born** at t (origin_t) plus a weighted mix of the errors of the consumers of its market. The market term o_M collects what is born in the market itself:
+
+$$
+o_M = \underbrace{\sum_k \alpha_{M,k}\, c_k}_{o_{coef}} \;+\; \underbrace{contrib_{sink}}_{o_{final}} \;+\; \underbrace{\sum_{k\ \text{not endogenous}} contrib_k}_{o_{other}}
+$$
+
+So there are **four types of origin**:
 
 | Origin | Symbol | What it means in GCAM |
 | --- | --- | --- |
-| Local allocation | e\_local | Error in logit shares: share-weights, exponents, relative prices |
-| Input coefficient | o\_coef | A consumer uses more or less input per unit of output (efficiency, technological change) |
-| Final demand | o\_final | Error in demand that does not come from another technology: food, final services, policies. Its root lies in GDP, population and elasticities |
-| Other | o\_other | Flows that exist in only one run (extensive margin) or consumers with no output in 2021 |
+| Local allocation | `e_local` | Wrong logit shares: share-weights, logit exponents, relative costs and prices |
+| Input coefficient | `o_coef` | A consumer uses more or less input per unit of output: efficiencies, technological change |
+| Final demand | `o_final` | Error in demand that does not come from a technology: food, final services, policies. Its roots are GDP, population, elasticities, satiation |
+| Other | `o_other` | Flows present in only one run, or consumers with no output in 2021 (the extensive margin) |
 
-**What (I − B)⁻¹ tells us.** Its series expansion is I + B + B² + B³ + …: error originating in j reaches t directly (B), through one intermediary (B²), through two (B³), etc. The element \[(I − B)⁻¹\]\_tj is the **multiplier**: how much of the error originating in j ends up in t. The contribution of j to t's error is multiplier\_tj × origin\_j, and the sum over all j reproduces e\_t exactly.
+### 6.4 Matrix form
 
-The function `error_origins(node)` computes row t of (I − B)⁻¹ by solving (I − B)ᵀ y = u\_t (without inverting the matrix) and returns the nodes that contribute most, broken down by origin type.
+Writing the equation for all technologies at once, with B[t, k] = α_{M(t),k} (the weight of consumer k in the market that t sells to):
 
-**Example: a chain of three technologies.** A buildings technology H (which sells to final demand) consumes electricity from a plant E, which consumes gas from a producer G. Each is the only supplier to its market, so e\_local = 0 and all α equal 1.
+$$
+\mathbf e = \mathbf{origin} + B\,\mathbf e \qquad\Longrightarrow\qquad \mathbf e = (I - B)^{-1}\,\mathbf{origin}
+$$
 
-| Node | ref | chY | Error e | Origin arising in its market |
+What (I − B)⁻¹ means is easiest to see from its series expansion:
+
+$$
+(I - B)^{-1} = I + B + B^2 + B^3 + \dots
+$$
+
+- I: the error born at t stays at t;
+- B: error born at a consumer reaches t directly (one step);
+- B²: error reaches t through one intermediary (two steps);
+- B³: through two intermediaries; and so on, loops included.
+
+The element [(I − B)⁻¹]_{t,j} is a **multiplier**: how much of the error born at j ends up in t. The contribution of node j to the error of t is multiplier_{t,j} × origin_j, and summing over all j gives e_t exactly.
+
+### 6.5 Worked example: a chain of three technologies
+
+Buildings service H sells to final demand; it buys electricity from E; E buys gas from G. Each is the only supplier of its market, so e_local = 0 and every α = 1.
+
+| Node | ref | chY | Error e | What is born in its market |
 | --- | --- | --- | --- | --- |
-| H: buildings service | 100 | 110 | ln(1.10) = 0.0953 | o\_final = 0.0953 (final demand overestimates by 10 %) |
-| E: electricity (H uses 0.50 → 0.52 per unit) | 50 | 57.2 | 0.1345 | o\_coef = ln(0.52/0.50) = +0.0392 (H is less efficient) |
-| G: gas (E uses 2.0 → 1.9 per unit) | 100 | 108.68 | 0.0832 | o\_coef = ln(1.9/2.0) = −0.0513 (E is more efficient) |
+| H: building service | 100 | 110 | ln(1.10) = **0.0953** | o_final = +0.0953: final demand is 10 % too high |
+| E: electricity (H uses 0.50 → 0.52 per unit) | 0.50 × 100 = 50 | 0.52 × 110 = 57.2 | ln(1.144) = **0.1345** | o_coef = ln(0.52/0.50) = +0.0392: buildings are less efficient |
+| G: gas (E uses 2.0 → 1.9 per unit) | 2.0 × 50 = 100 | 1.9 × 57.2 = 108.68 | ln(1.0868) = **0.0832** | o_coef = ln(1.9/2.0) = −0.0513: power plants are more efficient |
 
-With B\_EH = B\_GE = 1, the system gives e\_H = 0.0953; e\_E = 0.0392 + e\_H = 0.1345; e\_G = −0.0513 + e\_E = 0.0832. All three match the observed values. The gas error (+8.7 %) breaks down as follows:
+Note that the coefficient change of a consumer is booked in the market it buys from (and so in the origin of that market's suppliers): the buildings' extra electricity use appears in E's origin.
 
-- **+115 %** comes from final demand for buildings services (0.0953 / 0.0832).
-- **+47 %** comes from buildings using more electricity per unit.
-- **−62 %** is offset by the plant's efficiency improvement.
+With B_EH = B_GE = 1 the system is:
 
-Without the system we would only see +8.7 % in gas and attribute it to the gas sector. The system shows that gas has no error of its own: it is the net result of three errors originating downstream.
+- e_H = 0.0953
+- e_E = 0.0392 + e_H = 0.1345 ✓
+- e_G = −0.0513 + e_E = 0.0832 ✓
 
-**Implementation details.**
+The gas error (+8.7 %) breaks down as:
 
-- The unknowns are the primary technologies with a defined error (61,820 nodes). B is sparse (341,338 non-zero elements) and is solved with `Matrix`.
-- A consumer is endogenous if it is a primary technology with a defined error and its flow is positive in both runs. Otherwise, its entire contribution goes to o\_other.
-- The origin o\_M is assigned to every supplier of market M, because they all inherit it equally. For a market total, do not sum the origins of several suppliers in the same market: the same term would be counted several times.
-- o\_coef is booked to the supplier, although conceptually it is a change in consumer k. `error_origins()` shows it in the supplier's `contrib_coef` column.
-- Check: e − (origin + B e) has a maximum residual of 2.5 × 10⁻⁶ and a 99th percentile of 10⁻¹³.
+| Origin | Contribution | Share of e_G |
+| --- | --- | --- |
+| Final demand for building services | +0.0953 | +115 % |
+| Buildings use more electricity per unit | +0.0392 | +47 % |
+| Power plants use less gas per unit | −0.0513 | −62 % |
+| **Total** | **+0.0832** | 100 % |
 
-## 7. Step 4: feedback loops
+Without step 3 we would see a +8.7 % error in gas and look for the problem in gas production. Step 3 shows that gas has **no error of its own**: it is the net result of three errors born downstream, two of which partly cancel.
 
-The graph has 18 loops; one of them contains 7,450 nodes and is the energy–agriculture core (biofuels, ammonia and fertilizer, electricity, gas, refining, irrigation water). Within a loop, error is not only transmitted: it feeds back on itself and is amplified.
+### 6.6 How to use it: `error_origins(node)`
 
-**Definition.** A loop is a strongly connected component (SCC): a set of nodes in which any node can be reached from any other by following the edges. For example, electricity is used in refining and refined liquids are used in power plants. They are computed with Tarjan's algorithm (1972) on the technology–market graph, excluding the sinks (which have no outgoing edges). The result is in `gcam_graph_feedback_loops.csv`: `loop_id`, `loop_size` and the nodes of each loop.
+The function `error_origins(node_id)` in the script returns the nodes that contribute most to the error of a given node, with the multiplier and the contribution split by origin type (`contrib_local`, `contrib_coef`, `contrib_final`, `contrib_other`). It computes one row of (I − B)⁻¹ by solving a linear system, without inverting the full matrix. For example:
 
-**Why they matter.** In a graph without loops, the series I + B + B² + … ends after a finite number of steps. With loops, error returns to its starting point again and again, and the series sums all those passes. That is why the system in step 3 is solved with (I − B)⁻¹ rather than by traversing chains: it is the only way to correctly account for circulating error.
+```r
+error_origins("Spain|delivered gas|delivered gas|delivered gas|delivered gas")
+```
 
-**Example: amplification in a two-node loop.** Suppose 30 % of electricity demand comes from refining (B\_EL,REF = 0.3) and 20 % of liquids demand comes from power plants (B\_REF,EL = 0.2):
+### 6.7 Implementation details
 
+- The unknowns are the **primary technologies with a defined error** (in the October 2026 run, 61,820 nodes). B is sparse (341,338 non-zero elements) and is handled with the `Matrix` package.
+- A consumer is **endogenous** (enters B) if it is a primary technology with a defined error and its flow is positive in both runs. Otherwise its whole contribution goes to o_other.
+- The market origin o_M is assigned to **every** supplier of M, because they all inherit it equally. When summarising a market, do not add the origins of several suppliers of the same market: the same term would be counted several times.
+- Check: the residual e − (origin + B e) is printed by the script and must be close to zero.
 
-$$
-B = \begin{pmatrix} 0 & 0.3 \\ 0.2 & 0 \end{pmatrix}, \qquad (I-B)^{-1} = \frac{1}{1 - 0.3 \cdot 0.2}\begin{pmatrix} 1 & 0.3 \\ 0.2 & 1 \end{pmatrix}
-$$
+Results: `out_error_origins_EUR.csv` (origin of each European technology, by type, with its loop) and `out_error_origins_by_sector_EUR.csv`.
 
+## 7. Step 4 – Feedback loops
 
-The factor 1 / (1 − 0.06) = 1.064 means that an error originating in electricity returns to it amplified by 6.4 % after passing through refining. With larger weights the amplification grows quickly: with 0.6 and 0.5 it would be 1.43.
+### 7.1 What a loop is
 
-**Stability condition.** (I − B)⁻¹ exists and the series converges if the spectral radius of B is less than 1, i.e. if in no loop does the error multiply on each pass. In your data, the row sum of B reaches 1.12 at some nodes, but the system solves without problems and reproduces the observed errors, which indicates that the loops are damped.
+Sometimes the chain comes back on itself. Refineries use electricity, and some power plants use refined liquids. Error born in electricity travels to refining and comes back to electricity, then goes again to refining…
 
-**Use in the script.** Each technology's `loop_id` is added to `out_error_origins_EUR.csv`. This makes it possible to check whether the nodes with the largest error are inside the large loop, where error has more paths along which to be amplified, and `loop_summary` lists the sectors in each loop.
+Formally, a loop is a **strongly connected component** (SCC): a set of nodes where any node can be reached from any other by following the edges. They are computed in `_build/build_graph.py` (sink edges excluded) and saved in `gcam_graph_feedback_loops.csv`. GCAM-Europe has 18 loops; one of them contains 7,450 nodes and is the energy–agriculture core (biofuels, ammonia and fertiliser, electricity, gas, refining, irrigation water).
 
-## 8. Summaries, outputs and numerical validation
+### 7.2 Why they matter: amplification
 
-All identities hold to machine precision, so the results are decompositions of the observed error, not estimates.
+Two nodes, electricity (EL) and refining (REF):
 
-**Sector summaries (Europe).** Within each sector, the errors of its technologies are averaged in absolute value, weighted by reference output. Weighting is done only within the sector because units differ across sectors.
+- 30 % of electricity demand comes from refining: B_EL,REF = 0.3;
+- 20 % of liquids demand comes from power plants: B_REF,EL = 0.2;
+- an error of 0.10 is born in electricity, nothing in refining.
 
-- `share_local` = |e\_local| / (|e\_local| + |e\_market|): the part of the error that originates in the node's own allocation.
-- `born_here_ratio` = mean of |origin| / mean of |e|. If it is less than 1, the sector receives more error than it generates; if it is greater than 1, it generates error that is partly offset within it.
-- `origin_type`: the origin component with the largest absolute value at each node (local allocation, coefficient, final demand or other).
+The system is:
 
-**Files written by the script.**
+- e_EL = 0.10 + 0.3 · e_REF
+- e_REF = 0.2 · e_EL
 
-| File | Content |
-| --- | --- |
-| `out_decomposition_by_node.csv` | Step 1 for each technology: e\_total, e\_market, the three shares and share\_local |
-| `out_decomposition_by_sector_EUR.csv` | Step 1 summarized by sector in Europe |
-| `out_market_demand_attribution.csv` | Step 2: contribution of each consumer to each market's error |
-| `out_error_origins_EUR.csv` | Step 3: origin of each European technology, by type, with its loop |
-| `out_error_origins_by_sector_EUR.csv` | Step 3 summarized by sector |
+Solving: e_EL = 0.10 / (1 − 0.3 × 0.2) = 0.10 / 0.94 = **0.1064**, and e_REF = 0.0213.
 
-**Validation.**
+The error born in electricity comes back to it **amplified by 6.4 %** after going through refining. The factor 1 / (1 − 0.06) is the sum of the series 1 + 0.06 + 0.06² + …, one term per round trip. With larger weights (0.6 and 0.5) the factor would be 1 / (1 − 0.3) = 1.43.
+
+### 7.3 What step 4 adds
+
+The amplification is already included in (I − B)⁻¹ in step 3: step 4 does not change any number. It **identifies where** loops are, so that one can check whether the nodes with the largest errors sit inside the big loop, where the error has more paths along which to be amplified. Each technology's `loop_id` is attached to `out_error_origins_EUR.csv`, and `loop_summary` lists the sectors in each loop.
+
+### 7.4 Stability
+
+(I − B)⁻¹ exists, and the series converges, when the error does not grow on every round trip of a loop (spectral radius of B below 1). In the data some rows of B add up to slightly more than 1 (up to 1.12), but the system solves and reproduces the observed errors, which indicates that the loops are damped.
+
+## 8. Reading the results
+
+| Indicator | Definition | How to read it |
+| --- | --- | --- |
+| `share_local` (step 1) | \|e_local\| / (\|e_local\| + \|e_market\|) | 0: the error is fully inherited from demand; 1: it is fully born in the allocation of the node |
+| `born_here_ratio` (step 3, by sector) | mean \|origin\| / mean \|e\|, weighted by reference output within the sector | < 1: the sector receives more error than it generates; = 1: the error is born in the sector; > 1: it generates error that is partly offset within it |
+| `origin_type` (step 3) | Origin component with the largest absolute value at each node | `local_share`, `input_coef`, `final_demand` or `other` |
+| `contrib_share` (step 2) | contrib_c / Σ contrib | Share of a market's error explained by each consumer; can exceed 100 % or be negative |
+
+Sector summaries average absolute errors weighted by reference output **within** each sector only, because units differ across sectors.
+
+**First results (October 2026 run).** In the European `electricity` sector about four-fifths of the error is inherited from demand (born_here_ratio ≈ 0.21). In cement, chemicals, other industry and residential coal heating, the error is born in final demand (born_here_ratio = 1). In the gas and coal generation technologies that appear in the query, the error is almost entirely local.
+
+## 9. Numerical validation
+
+All decompositions are identities, so they must hold to machine precision. The checks obtained on the October 2026 data:
 
 | Check | Result |
 | --- | --- |
-| Graph log ratio vs. `all_errors_output_by_tech.csv` | Maximum difference < 10⁻¹² across all 15,769 rows |
-| Intermediate markets balancing supply and demand before adding sinks | 90 % with difference < 1 % |
-| Step 1: e\_total − e\_market − e\_local | Maximum residual 1.8 × 10⁻¹⁵ |
-| Step 3: e − (origin + B e) | Maximum 2.5 × 10⁻⁶; 99th percentile, 10⁻¹³ |
-| Step 3: solution of (I − B) e = origin vs. observed e | Maximum difference 2.5 × 10⁻⁶ |
+| Rows of the error table matched to a graph node | 15,769 / 15,769; log ratio identical (< 10⁻¹²) |
+| Intermediate markets balancing supply and recorded demand before adding sinks | 90 % within 1 % (supports the market resolution in `_build/`) |
+| Step 1: e_total − e_market − e_local | Maximum residual 1.8 × 10⁻¹⁵ |
+| Step 3: e − (origin + B e) | Maximum 2.5 × 10⁻⁶; 99th percentile 10⁻¹³ |
 
-These figures come from the Python replica of the script, run on your data. The R version prints the system residual when run.
+The R script prints the system residual every time it is run.
 
-**First results.** In the European `electricity` sector, about four-fifths of the error is inherited from demand (born\_here\_ratio ≈ 0.21). In cement, chemicals, other industry and residential coal heating, the error originates in final demand (born\_here\_ratio = 1). In the gas and coal generation technologies that appear in the query, the error is almost entirely local.
+## 10. Limitations
 
-## 9. Limitations and interpretation
+- **Accounting, not causality.** The decomposition says where the error passes through in the structure of the model, not which parameter causes it. That a node's error is 80 % inherited means it is explained arithmetically by its market's demand. Moving from "where" to "why" is the job of the sensitivity analysis. (For how step 1 is used to choose parameters to perturb, see *Prioritising parameters for perturbation from the hindcast error.md*.)
+- **Quantities only, not prices.** The propagation captured is that of demand pull. In GCAM prices also transmit error: a more expensive input changes its consumers' shares. That effect stays inside e_local and cannot be separated without a price query.
+- **European power plants.** They sit inside a `nesting-subsector` and the queries do not capture them. European generation appears only as a regional grid node, and its local error cannot be separated by technology.
+- **Extensive margin.** Flows that exist in only one run have no log error. Their effect is counted in o_other but is not propagated through B.
+- **Reference structure.** The graph uses the topology of the reference run; 616 technologies have output in only one of the two runs.
+- **The root of final demand.** o_final says that the error is born in final demand, not what drives it. Whether the hindcast's GDP and population are the observed ones or those projected in 2015 changes the reading completely: with observed drivers, o_final points to elasticities and satiation; with projected drivers it also contains scenario error.
+- **Sector-level graph.** In the `region|sector` graph used for visualisation, the flow of a market with several suppliers is split using reference shares, so the error on those edges reflects only the consumer's demand. The technology-level analysis does not have this limitation.
 
-The decomposition is an accounting one: it tells where the error passes through according to GCAM's structure, not which parameter causes it. Moving from "where" to "why" belongs to the sensitivity phase.
+## 11. Glossary of symbols
 
-- **Identity, not causality.** That 80 % of a node's error is inherited means it is explained arithmetically by its market's demand. That demand error may in turn come from a poorly calibrated parameter downstream, which is what step 3 tries to locate.
-- **Quantities only, not prices.** The propagation captured is that of demand pull. In GCAM, prices also transmit error downstream: a more expensive input changes its consumers' shares. That effect stays inside e\_local and cannot be separated without the price query. With it, the logit share could be recomputed with observed prices to isolate the part due to parameters.
-- **European power plants.** They sit inside a `nesting-subsector` and the query does not capture them. European generation appears only as a regional grid node, and its local error cannot be separated by technology. A query with one more subsector level needs to be added.
-- **Extensive margin.** Flows that exist in only one run have no log error. Their effect is counted in o\_other, but is not propagated through B.
-- **Reference structure.** The graph is built with the topology of the reference run; 616 technologies have output in only one of the two runs.
-- **The root of final demand.** o\_final indicates that the error originates in final demand, but not what drives it. Whether the hindcast's GDP and population are the observed values or those projected in 2015 completely changes the reading: with observed drivers, o\_final points to elasticities and saturation; with projected drivers, it mixes this with scenario error.
-- **Sector-level graph.** In visualizations at the region|sector level, the flow of a market with several suppliers is split using reference shares. As a result, the error on those edges reflects only the consumer's demand. The script `error_propagation.R` works at the technology level and does not have this limitation.
+| Symbol | Meaning |
+| --- | --- |
+| ref, chY | Values in the reference run (base 2021) and in the 2015-base run, for 2021 |
+| X̂ (hat) | Value in the chY run; without hat, ref run |
+| e(X), Δln X | ln(X^chY / X^ref), the log error |
+| Q_t | Output of technology t |
+| S_M | Total supply of market M (= total demand, sink included) |
+| R, U | Supply of t's region\|sector and of t's subsector within M |
+| F_c | Flow bought by consumer c from a market |
+| e_market | Error of the market's total, inherited by its suppliers |
+| e_local | e_region_share + e_subsector_share + e_tech_share: error born in the allocation |
+| L(a, b) | Logarithmic mean (a − b) / (ln a − ln b) |
+| contrib_c | Contribution of consumer c to its market's error |
+| α_c | Weight of consumer c in its market (≈ its demand share) |
+| a_k, c_k | Input coefficient of consumer k, and its log error |
+| o_coef, o_final, o_other | Origins born in a market: coefficient change, final demand, extensive margin |
+| origin_t | e_local,t + o_M(t): error born at t |
+| B | Matrix of weights α linking each supplier with the consumers of its market |
+| (I − B)⁻¹ | Multipliers: how much of the error born at j ends up in t |
+| SCC | Strongly connected component (feedback loop) |
 
-## 10. References
+## 12. References
 
-Cited from memory; bibliographic details should be verified before use in a text.
+Cited from memory; bibliographic details should be verified before use in a publication.
 
-- Ang, B. W. (2004). Decomposition analysis for policymaking in energy: which is the preferred method? *Energy Policy*, 32(9). Justifies LMDI over other indices (step 2).
-- Ang, B. W. (2005). The LMDI approach to decomposition analysis: a practical guide. *Energy Policy*, 33(7). Logarithmic mean formulas and treatment of zeros.
-- Leontief, W. (1936). Quantitative input and output relations in the economic system of the United States. *Review of Economics and Statistics*, 18(3). Origin of the inverse (I − A)⁻¹ (step 3).
-- Miller, R. E. and Blair, P. D. (2009). *Input-Output Analysis: Foundations and Extensions*, 2nd ed. Cambridge University Press. Series expansion of the inverse and multipliers.
-- Tarjan, R. (1972). Depth-first search and linear graph algorithms. *SIAM Journal on Computing*, 1(2). Strongly connected components algorithm (step 4).
-- GCAM documentation (JGCRI, gcam-doc): market representation, nested logit function and equilibrium, which justify the identity in step 1.
-
-Code: `error_propagation.R` and the scripts in `_build/` in `Hindcasting\5. Error propagation graph`.
+- Ang, B. W. (2004). Decomposition analysis for policymaking in energy: which is the preferred method? *Energy Policy*, 32(9).
+- Ang, B. W. (2005). The LMDI approach to decomposition analysis: a practical guide. *Energy Policy*, 33(7).
+- Leontief, W. (1936). Quantitative input and output relations in the economic system of the United States. *Review of Economics and Statistics*, 18(3).
+- Miller, R. E. and Blair, P. D. (2009). *Input-Output Analysis: Foundations and Extensions*, 2nd ed. Cambridge University Press.
+- Tarjan, R. (1972). Depth-first search and linear graph algorithms. *SIAM Journal on Computing*, 1(2).
+- GCAM documentation (JGCRI, gcam-doc): markets, nested logit and equilibrium.

@@ -1,5 +1,8 @@
-"""Convierte un proyecto rgcam (.dat) en pickles <escenario>__<query>.pkl sin necesitar R.
-Uso: python extract_dat.py <proyecto.dat> <carpeta_salida>"""
+"""Convert an rgcam project (.dat) into one pickle per scenario and query,
+<scenario>__<query>.pkl (spaces in the query name replaced by "_"), without R.
+
+Usage: python extract_dat.py <project.dat> <output_folder>
+See README.md in this folder."""
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rparse

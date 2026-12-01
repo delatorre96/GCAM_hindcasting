@@ -101,10 +101,12 @@ The aim is to describe where the error is concentrated (which countries, which s
 
 `Error propagation graph/` builds a bipartite **technology ↔ market graph** of GCAM-Europe from *outputs by tech*, *inputs by tech* and the market definitions in the model's XML files. It then decomposes the hindcast error exactly to separate, for every technology, the error **inherited** from the demand of its consumers from the error that **originates** at the node, and follows it through the graph, including feedback loops.
 
-- `README.md` – graph files, validation and how to regenerate.
-- `Hindcast error propagation in GCAM Europe methodological note.md` – full methodology with worked examples.
+It works in two stages: the Python scripts in `_build/` build the graph from *outputs by tech*, *inputs by tech* and the GCAM-Europe input XMLs, and `error_propagation.R` decomposes and propagates the error on it.
+
+- [`README.md`](3.%20Error%20structure/Error%20propagation%20graph/README.md) – start here: the idea with examples, what information enters each stage and why, how to run it and what it produces.
+- `Hindcast error propagation in GCAM Europe methodological note.md` – the method of `error_propagation.R`, step by step, with worked examples.
 - `Prioritising parameters for perturbation from the hindcast error.md` – how to use the same decomposition, with *outputs by tech* only, to rank logits, satiation levels and demand elasticities for the sensitivity analysis.
-- `error_propagation.R` – the analysis. `_build/` – Python scripts that regenerate the graph. `graph/` – Mermaid visualisations of sub-graphs.
+- `_build/README.md` – the graph-building scripts: GCAM inputs, market resolution and output tables.
 
 ## Reproducible environment (renv)
 
